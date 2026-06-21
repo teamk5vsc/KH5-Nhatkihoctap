@@ -19,6 +19,7 @@ export default function ScatterPlot({
   onSelectTrend,
 }: ScatterPlotProps) {
   const [hoveredPoint, setHoveredPoint] = useState<DataTableRow | null>(null);
+  const [chartType, setChartType] = useState<'scatter' | 'line' | 'bar'>('scatter');
   const [anomalousId, setAnomalousId] = useState<string | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 500, height: 350 });
   const containerRef = useRef<HTMLDivElement>(null);
@@ -159,29 +160,50 @@ export default function ScatterPlot({
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl overflow-hidden flex flex-col h-full text-white">
       {/* Visual Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-4 border-b border-slate-800 pb-4">
         <div>
-          <h3 className="font-sans font-semibold text-lg text-teal-400 flex items-center gap-2">
+          <h3 className="font-sans font-semibold text-base sm:text-lg text-teal-400 flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-teal-400 animate-pulse"></span>
-            3. ĐỒ THỊ PHÂN TÁN (SCATTER GRAPH)
+            3. TRỰC QUAN HÓA SỐ LIỆU ({chartType === 'scatter' ? 'SCATTER GRAPH' : chartType === 'line' ? 'LINE CHART' : 'BAR CHART'})
           </h3>
           <p className="text-slate-400 text-xs mt-0.5 font-mono">
-            TWS Cambridge Stage 6 · Thực nghiệm Trực quan Hồi quy
+            TWS Cambridge Stage 6 · Trực quan hóa dữ liệu đo
           </p>
         </div>
 
-        {/* Toggle Line of Best Fit */}
-        <button
-          onClick={onToggleLineOfBestFit}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-sans text-xs font-medium cursor-pointer transition-all duration-300 ${
-            showLineOfBestFit
-              ? 'bg-teal-500 text-slate-950 shadow-lg shadow-teal-500/20 hover:bg-teal-400'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          {showLineOfBestFit ? <Eye size={14} /> : <EyeOff size={14} />}
-          Đường phù hợp nhất (Line of best fit)
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Chart Type Tabs */}
+          <div className="flex gap-1 bg-slate-950/65 p-1 rounded-xl border border-slate-800/80">
+            {(['scatter', 'line', 'bar'] as const).map((type) => (
+              <button
+                key={type}
+                onClick={() => setChartType(type)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  chartType === type
+                    ? 'bg-teal-500 text-slate-950 font-bold shadow-md'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {type === 'scatter' ? 'Phân tán' : type === 'line' ? 'Đường' : 'Cột'}
+              </button>
+            ))}
+          </div>
+
+          {/* Toggle Line of Best Fit */}
+          {chartType !== 'bar' && (
+            <button
+              onClick={onToggleLineOfBestFit}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-sans text-xs font-semibold cursor-pointer transition-all duration-300 ${
+                showLineOfBestFit
+                  ? 'bg-teal-500 text-slate-950 shadow-lg shadow-teal-500/25 hover:bg-teal-400'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+              }`}
+            >
+              {showLineOfBestFit ? <Eye size={14} /> : <EyeOff size={14} />}
+              Đường phù hợp nhất
+            </button>
+          )}
+        </div>
       </div>
 
       {/* SVG Canvas Scatter Area */}
@@ -190,6 +212,20 @@ export default function ScatterPlot({
         className="relative bg-slate-950/80 rounded-xl border border-slate-800/80 p-2 flex-grow min-h-[300px] select-none shadow-inner"
       >
         <svg width={containerSize.width} height={containerSize.height} className="overflow-visible">
+          <defs>
+            <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#10b981" />
+              <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.1" />
+            </linearGradient>
+            <linearGradient id="lineChartGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#3b82f6" />
+              <stop offset="100%" stopColor="#10b981" />
+            </linearGradient>
+            <linearGradient id="lineGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#06b6d4" />
+              <stop offset="100%" stopColor="#10b981" />
+            </linearGradient>
+          </defs>
           {/* Main Grids & Ticks */}
           <g className="text-slate-700 font-mono text-[10px]">
             {/* Draw Horizontal Grid Lines */}
@@ -268,12 +304,6 @@ export default function ScatterPlot({
 
                 return (
                   <>
-                    <defs>
-                      <linearGradient id="lineGlow" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stopColor="#06b6d4" />
-                        <stop offset="100%" stopColor="#10b981" />
-                      </linearGradient>
-                    </defs>
                     {/* Pulsing glow underlay */}
                     <motion.line
                       initial={{ pathLength: 0 }}
@@ -306,6 +336,51 @@ export default function ScatterPlot({
               })()}
             </g>
           )}
+
+          {/* SVG Bar Chart Drawing */}
+          {chartType === 'bar' && validPoints.map((point) => {
+            const xVal = point.baseArea;
+            const yVal = Number(point.average || 0);
+            const xPixel = getXPixel(xVal);
+            const yPixel = getYPixel(yVal);
+            const barWidth = Math.min(28, plotWidth / (data.length * 1.5));
+            const barHeight = margin.top + plotHeight - yPixel;
+            return (
+              <motion.rect
+                key={`bar-${point.id}`}
+                initial={{ height: 0, y: margin.top + plotHeight }}
+                animate={{ height: Math.max(0, barHeight), y: yPixel }}
+                transition={{ duration: 0.8, ease: 'easeOut' }}
+                x={xPixel - barWidth / 2}
+                width={barWidth}
+                fill="url(#barGradient)"
+                rx={3}
+                opacity="0.8"
+              />
+            );
+          })}
+
+          {/* SVG Line Chart Drawing */}
+          {chartType === 'line' && (() => {
+            const sortedPoints = [...validPoints].sort((a, b) => a.baseArea - b.baseArea);
+            if (sortedPoints.length < 2) return null;
+            const pointsStr = sortedPoints
+              .map((p) => `${getXPixel(p.baseArea)},${getYPixel(Number(p.average || 0))}`)
+              .join(' ');
+            return (
+              <motion.polyline
+                initial={{ pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={{ duration: 1, ease: 'easeInOut' }}
+                points={pointsStr}
+                fill="none"
+                stroke="url(#lineChartGradient)"
+                strokeWidth="3.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          })()}
 
           {/* Plot Data points (Red Crosses matching specs) */}
           {validPoints.map((point) => {

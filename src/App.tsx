@@ -8,6 +8,7 @@ import {
   VOCABULARY_BANK,
 } from './presets';
 import ScatterPlot from './components/ScatterPlot';
+import { GLOSSARY_DATA, GlossaryItem } from './glossary';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Sparkles,
@@ -26,7 +27,70 @@ import {
   Moon,
   Compass,
   Eye,
+  User,
+  GraduationCap,
+  Settings,
+  AlertTriangle,
+  Loader2,
+  ChevronRight,
+  Info,
+  Check,
+  Copy,
+  X
 } from 'lucide-react';
+
+const MODELS_LIST = ['gemini-3-flash-preview', 'gemini-3-pro-preview', 'gemini-2.5-flash'];
+
+async function callGeminiWithFallback(
+  prompt: string,
+  apiKey: string,
+  selectedModel: string,
+  responseSchema?: any,
+  responseMimeType?: string
+) {
+  const sortedModels = [selectedModel, ...MODELS_LIST.filter((m) => m !== selectedModel)];
+  let lastError = '';
+
+  for (const model of sortedModels) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const body: any = {
+        contents: [{ parts: [{ text: prompt }] }],
+      };
+
+      if (responseMimeType || responseSchema) {
+        body.generationConfig = {
+          responseMimeType: responseMimeType || 'text/plain',
+        };
+        if (responseSchema) {
+          body.generationConfig.responseSchema = responseSchema;
+        }
+      }
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(`API Error ${response.status}: ${errText}`);
+      }
+
+      const data = await response.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error('Empty response from model');
+      }
+      return { text, model };
+    } catch (err: any) {
+      console.warn(`Model ${model} failed, trying next fallback:`, err);
+      lastError = err.message || err.toString();
+    }
+  }
+  throw new Error(`Tất cả các model đều thất bại. Lỗi cuối: ${lastError}`);
+}
 
 export default function App() {
   // Theme state: default to dark-slate because EdTech apps in science labs look very professional, but support toggle
@@ -43,6 +107,130 @@ export default function App() {
 
   // State to track if Gemini is currently grading the journal
   const [isGrading, setIsGrading] = useState<boolean>(false);
+
+  // API configurations
+  const [apiKey, setApiKey] = useState<string>(() => {
+    return localStorage.getItem('gemini-api-key') || '';
+  });
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    return localStorage.getItem('gemini-selected-model') || 'gemini-3-flash-preview';
+  });
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [showApiKeyRequiredModal, setShowApiKeyRequiredModal] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  // Temporary configuration states for Modal inputs
+  const [tempApiKey, setTempApiKey] = useState<string>(apiKey);
+  const [tempModel, setTempModel] = useState<string>(selectedModel);
+
+  // Sync temporary state when modal opens
+  useEffect(() => {
+    if (showSettingsModal || showApiKeyRequiredModal) {
+      setTempApiKey(apiKey);
+      setTempModel(selectedModel);
+    }
+  }, [showSettingsModal, showApiKeyRequiredModal, apiKey, selectedModel]);
+
+  const handleSaveSettings = (key: string, model: string) => {
+    localStorage.setItem('gemini-api-key', key);
+    localStorage.setItem('gemini-selected-model', model);
+    setApiKey(key);
+    setSelectedModel(model);
+    setShowSettingsModal(false);
+    setShowApiKeyRequiredModal(false);
+  };
+
+  // Document Reference States
+  const [refFileName, setRefFileName] = useState<string>('');
+  const [refFileSize, setRefFileSize] = useState<string>('');
+  const [uploadedDocumentText, setUploadedDocumentText] = useState<string>('');
+  const [isFileParsing, setIsFileParsing] = useState<boolean>(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setRefFileName(file.name);
+    const sizeKB = (file.size / 1024).toFixed(1);
+    setRefFileSize(`${sizeKB} KB`);
+    setIsFileParsing(true);
+    setFileError(null);
+    setUploadedDocumentText('');
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+
+      if (file.name.endsWith('.docx')) {
+        if (typeof window !== 'undefined' && (window as any).mammoth) {
+          const mammothInstance = (window as any).mammoth;
+          const result = await mammothInstance.extractRawText({ arrayBuffer });
+          setUploadedDocumentText(result.value);
+        } else {
+          throw new Error('Thư viện Mammoth.js chưa được tải. Vui lòng kiểm tra kết nối mạng.');
+        }
+      } else if (file.name.endsWith('.pdf')) {
+        if (typeof window !== 'undefined' && (window as any).pdfjsLib) {
+          const pdfjs = (window as any).pdfjsLib;
+          pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+          
+          const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
+          const pdf = await loadingTask.promise;
+          let text = '';
+          for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            const pageText = content.items.map((item: any) => item.str).join(' ');
+            text += pageText + '\n';
+          }
+          setUploadedDocumentText(text);
+        } else {
+          throw new Error('Thư viện PDF.js chưa được tải. Vui lòng kiểm tra kết nối mạng.');
+        }
+      } else if (file.name.endsWith('.txt')) {
+        const text = new TextDecoder().decode(arrayBuffer);
+        setUploadedDocumentText(text);
+      } else {
+        throw new Error('Định dạng file không hỗ trợ. Vui lòng chọn file .docx, .pdf hoặc .txt');
+      }
+    } catch (err: any) {
+      console.error('File parsing error:', err);
+      setFileError(err.message || err.toString());
+      setRefFileName('');
+      setRefFileSize('');
+    } finally {
+      setIsFileParsing(false);
+    }
+  };
+
+  const handleRemoveFile = () => {
+    setRefFileName('');
+    setRefFileSize('');
+    setUploadedDocumentText('');
+    setFileError(null);
+  };
+
+  // AI Science Assistant panel states
+  const [activeAITab, setActiveAITab] = useState<'student' | 'teacher' | 'glossary'>('student');
+  const [studentChatHistory, setStudentChatHistory] = useState<Array<{ role: 'user' | 'model' | 'error'; text: string; model?: string }>>([
+    {
+      role: 'model',
+      text: 'Chào em! Thầy là Trợ lý Khoa học AI của em. Em đang thực hành bài 5.3 về "Sự nổi và sự chìm của thuyền nhôm". Hãy đặt bất kỳ câu hỏi nào về thí nghiệm hoặc nhấp vào các nút gợi ý bên dưới để thầy trợ giúp nhé!',
+    },
+  ]);
+  const [studentChatInput, setStudentChatInput] = useState<string>('');
+  const [studentChatLoading, setStudentChatLoading] = useState<boolean>(false);
+
+  // Teacher Helper states
+  const [teacherOutput, setTeacherOutput] = useState<string>('');
+  const [teacherLoading, setTeacherLoading] = useState<boolean>(false);
+  const [teacherStrand, setTeacherStrand] = useState<'Biology' | 'Chemistry' | 'Physics' | 'Earth & Space'>('Physics');
+  const [teacherMaterialType, setTeacherMaterialType] = useState<'lesson_plan' | 'worksheet' | 'experiment'>('lesson_plan');
+  const [copiedStatus, setCopiedStatus] = useState<boolean>(false);
+
+  // Glossary states
+  const [glossarySearch, setGlossarySearch] = useState<string>('');
+  const [glossaryCategory, setGlossaryCategory] = useState<'All' | 'Biology' | 'Chemistry' | 'Physics' | 'Earth & Space'>('All');
 
   // Primary Journal State
   const [journal, setJournal] = useState<JournalState>({
@@ -79,6 +267,13 @@ export default function App() {
     };
     loadJournal();
   }, []);
+
+  // Show api key required modal on load if missing
+  useEffect(() => {
+    if (!apiKey) {
+      setShowApiKeyRequiredModal(true);
+    }
+  }, [apiKey]);
 
   // Save changes to localStorage as a fallback
   useEffect(() => {
@@ -382,34 +577,110 @@ export default function App() {
     }
 
     setIsGrading(true);
+    setApiError(null);
     setActiveStep(4); // Switch to step 5 to see feedback loader
 
-    try {
-      const response = await fetch(`/api/journals/${journal.id}/evaluation`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          conclusionText: journal.conclusionText,
-          isPredictionCorrect: journal.isPredictionCorrect,
-          improvementsSuggested: journal.improvementsSuggested,
-        }),
-      });
+    let resultPayload: any = null;
 
-      if (response.ok) {
-        const result = await response.json();
-        setJournal((prev) => ({
-          ...prev,
-          submitted: result.submitted,
-          score: result.score,
-          teacherFeedback: result.teacherFeedback,
-        }));
-      } else {
-        throw new Error('Failed to save and grade on backend');
+    // 1. First attempt: Client-side grading using the student's own API key
+    if (apiKey) {
+      try {
+        const activeDataPoints = journal.dataTable.filter((r) => r.average !== null);
+        const gradingPrompt = `
+Bạn là một giáo viên khoa học giàu kinh nghiệm giảng dạy chương trình Khoa học Tiểu học Cambridge (Cambridge Primary Science - Stage 6).
+Hãy đánh giá bài thực hành "Nhật ký khoa học số" của học sinh sau đây và cho điểm (thang điểm 10) cùng nhận xét ngắn gọn, mang tính sư phạm cao bằng tiếng Việt.
+
+ĐỀ BÀI THỰC HÀNH:
+- Tiêu đề: ${journal.title}
+- Câu hỏi nghiên cứu: ${journal.scientificQuestion}
+- Giả thuyết ban đầu của học sinh: "${journal.hypothesis}"
+
+DỮ LIỆU BÀI LÀM CỦA HỌC SINH:
+1. Biến số đã thiết lập (Fair Test Design):
+${JSON.stringify(journal.variables.map((v) => ({ name: v.name, type: v.type, selected: v.checked })), null, 2)}
+
+2. Cam kết an toàn phòng thí nghiệm:
+${JSON.stringify(journal.safetyChecks.map((s) => ({ hazard: s.riskDescription, ack: s.acknowledged })), null, 2)}
+
+3. Bảng số liệu đo lường thu thập (Diện tích đáy thuyền nhôm vs Số đồng xu trước khi chìm):
+${JSON.stringify(activeDataPoints.map((d) => ({ diện_tích: d.baseArea, lần_đo_1: d.trial1, lần_đo_2: d.trial2, trung_bình: d.average })), null, 2)}
+
+4. Nhận diện xu hướng trên đồ thị:
+- Học sinh chọn xu hướng: "${journal.selectedTrend}" (Lưu ý: Xu hướng đúng là "positive" - diện tích đáy lớn thì tải trọng lớn)
+- Trạng thái đối chiếu dự đoán ban đầu: ${journal.isPredictionCorrect ? 'Khớp với dự đoán' : 'Không khớp với dự đoán'}
+
+5. Kết luận khoa học của học sinh:
+"${journal.conclusionText}"
+
+6. Đề xuất cải tiến phương pháp đo:
+"${journal.improvementsSuggested}"
+
+${uploadedDocumentText ? `TÀI LIỆU TIÊU CHÍ ĐÁNH GIÁ VÀ KIẾN THỨC BỔ SUNG (Do giáo viên cung cấp, hãy dùng tài liệu này làm chuẩn để chấm và viết lời phê):
+---
+${uploadedDocumentText.substring(0, 8000)}
+---` : ''}
+
+YÊU CẦU ĐÁNH GIÁ:
+- Điểm số: Từ 0 đến 10 (chọn số nguyên). Cho điểm cao (8-10) nếu học sinh xác định đúng xu hướng dương (positive), viết kết luận khoa học rõ ràng nhắc đến lực đẩy nổi (upthrust) hoặc lượng nước chiếm chỗ (displaced), và đề xuất cải tiến thiết thực.
+- Nhận xét: Viết khoảng 2-3 câu bằng tiếng Việt. Nhận xét cần chỉ rõ ưu điểm của bài làm (ví dụ: thu thập số liệu đầy đủ, giải thích khoa học tốt) và chỉ dẫn thêm giải pháp để tiến hành thực nghiệm chính xác hơn (đảm bảo tính công bằng "Fair Test", cách thả đồng xu...). Hãy viết thân thiện, khích lệ tư duy học tập.
+
+Trả về phản hồi định dạng JSON duy nhất như sau:
+{
+  "score": number,
+  "teacherFeedback": "chuỗi nhận xét tiếng Việt"
+}
+`;
+
+        const { text } = await callGeminiWithFallback(
+          gradingPrompt,
+          apiKey,
+          selectedModel,
+          {
+            type: 'OBJECT',
+            properties: {
+              score: { type: 'INTEGER' },
+              teacherFeedback: { type: 'STRING' },
+            },
+            required: ['score', 'teacherFeedback'],
+          },
+          'application/json'
+        );
+
+        const parsed = JSON.parse(text);
+        resultPayload = {
+          submitted: true,
+          score: parsed.score,
+          teacherFeedback: parsed.teacherFeedback,
+        };
+      } catch (err: any) {
+        console.error('Client-side AI grading failed:', err);
+        setApiError(err.message || err.toString());
       }
-    } catch (err) {
-      console.error('Failed to submit evaluation to backend, falling back to local grading:', err);
-      
-      // Fallback local grading logic
+    }
+
+    // 2. Second attempt: Fallback to backend evaluation API if client-side grading failed or no API Key
+    if (!resultPayload) {
+      try {
+        const response = await fetch(`/api/journals/${journal.id}/evaluation`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            conclusionText: journal.conclusionText,
+            isPredictionCorrect: journal.isPredictionCorrect,
+            improvementsSuggested: journal.improvementsSuggested,
+          }),
+        });
+
+        if (response.ok) {
+          resultPayload = await response.json();
+        }
+      } catch (err: any) {
+        console.error('Backend submission failed:', err);
+      }
+    }
+
+    // 3. Final fallback: Use local offline scoring if all AI grading failed
+    if (!resultPayload) {
       let computedScore = 6;
       let feedback = '';
 
@@ -433,15 +704,150 @@ export default function App() {
         feedback = 'Khá tốt. Em đã nỗ lực thu thập đầy đủ số liệu đo đạc. Tuy nhiên, vui lòng xem kỹ xu hướng trên đồ thị đường phù hợp nhất và điều chỉnh lại câu kết luận khoa học dựa trên mối quan hệ biến độc lập/phụ thuộc.';
       }
 
-      setJournal((prev) => ({
-        ...prev,
+      resultPayload = {
         submitted: true,
         score: computedScore,
         teacherFeedback: feedback,
-      }));
-    } finally {
-      setIsGrading(false);
+      };
     }
+
+    setJournal((prev) => {
+      const updated = {
+        ...prev,
+        submitted: resultPayload.submitted,
+        score: resultPayload.score,
+        teacherFeedback: resultPayload.teacherFeedback,
+      };
+
+      // Save locally
+      localStorage.setItem('cambridge-science-journal-state', JSON.stringify(updated));
+      return updated;
+    });
+
+    setIsGrading(false);
+  };
+
+  // Student AI Chat Assistant handler
+  const handleStudentChatSend = async (customPrompt?: string) => {
+    const input = customPrompt || studentChatInput;
+    if (!input.trim()) return;
+
+    if (!apiKey) {
+      setShowApiKeyRequiredModal(true);
+      return;
+    }
+
+    setStudentChatHistory((prev) => [...prev, { role: 'user', text: input }]);
+    if (!customPrompt) setStudentChatInput('');
+    setStudentChatLoading(true);
+    setApiError(null);
+
+    const systemContext = `
+Bạn là một trợ lý giáo dục khoa học AI thân thiện, chuyên môn cao của chương trình Cambridge Primary Science (Stage 6).
+Nhiệm vụ của bạn là giải thích, định nghĩa các khái niệm khoa học, hướng dẫn học sinh suy nghĩ khoa học (Thinking and Working Scientifically - TWS) liên quan đến bài thực hành: "Khảo sát ảnh hưởng của diện tích đáy thuyền nhôm đến sức chịu tải".
+Hãy trả lời học sinh một cách ngắn gọn (2-3 câu ngắn), dễ hiểu, bằng tiếng Việt (có đính kèm thuật ngữ tiếng Anh gốc trong ngoặc đơn nếu có, ví dụ: lực đẩy nổi (upthrust), sự chiếm chỗ (displacement)).
+Động viên tinh thần khám phá của học sinh. Tránh trả lời hộ đáp án cuối cùng của thí nghiệm, hãy gợi mở tư duy!
+
+${uploadedDocumentText ? `TÀI LIỆU KHẢO SÁT CHUYÊN MÔN ĐƯỢC TẢI LÊN BỞI LỚP HỌC (Hãy dùng tài liệu này làm cơ sở lý thuyết bám sát để giải thích và định hướng đúng chương trình học):
+---
+${uploadedDocumentText.substring(0, 6000)}
+---` : ''}
+`;
+
+    try {
+      const response = await callGeminiWithFallback(
+        `${systemContext}\n\nHọc sinh hỏi: ${input}`,
+        apiKey,
+        selectedModel
+      );
+      setStudentChatHistory((prev) => [
+        ...prev,
+        { role: 'model', text: response.text, model: response.model },
+      ]);
+    } catch (err: any) {
+      console.error('Gemini chat failed:', err);
+      const errMsg = err.message || err.toString();
+      setApiError(errMsg);
+      setStudentChatHistory((prev) => [
+        ...prev,
+        { role: 'error', text: `Lỗi kết nối AI: ${errMsg}. Trạng thái đã dừng do lỗi.` },
+      ]);
+    } finally {
+      setStudentChatLoading(false);
+    }
+  };
+
+  // Student quick action prompts helper
+  const handleQuickPrompt = (type: 'hypothesis' | 'control_vars' | 'upthrust' | 'anomaly') => {
+    let question = '';
+    if (type === 'hypothesis') {
+      question = 'Làm thế nào để viết một dự đoán và giả thuyết (hypothesis) khoa học đúng cấu trúc cho bài thực hành thuyền nhôm này?';
+    } else if (type === 'control_vars') {
+      question = 'Tại sao việc giữ cố định các biến kiểm soát (controlled variables) như thể tích nước và loại đồng xu lại cực kỳ quan trọng đối với cuộc điều tra công bằng (Fair Test)?';
+    } else if (type === 'upthrust') {
+      question = 'Hãy giải thích cho em cơ chế lực đẩy nổi (upthrust) làm con thuyền nhôm nổi trên mặt nước và tại sao diện tích đáy lớn hơn lại chịu được nhiều đồng xu hơn?';
+    } else if (type === 'anomaly') {
+      const activeData = journal.dataTable.filter((r) => r.average !== null);
+      question = `Hãy phân tích giúp em bảng số liệu đo lường hiện tại xem có điểm nào bất thường (anomalous data) cần đo lại không: ${JSON.stringify(activeData.map((d) => ({ diện_tích: d.baseArea, trung_bình: d.average })))}`;
+    }
+    handleStudentChatSend(question);
+  };
+
+  // Teacher material generator
+  const handleGenerateTeacherMaterial = async () => {
+    if (!apiKey) {
+      setShowApiKeyRequiredModal(true);
+      return;
+    }
+
+    setTeacherLoading(true);
+    setTeacherOutput('');
+    setApiError(null);
+
+    let prompt = '';
+    if (teacherMaterialType === 'lesson_plan') {
+      prompt = `Bạn là chuyên gia thiết kế chương trình học của Cambridge. Hãy soạn một GIÁO ÁN CHI TIẾT (Lesson Plan) cho giáo viên dạy bài thực hành môn Khoa học Stage 6 thuộc phân môn "${teacherStrand}".
+Yêu cầu cấu trúc giáo án gồm:
+1. Tên bài dạy & Phân môn
+2. Chuẩn năng lực Cambridge hướng tới (TWS codes)
+3. Thiết bị, đồ dùng dạy học cần chuẩn bị
+4. Tiến trình hoạt động học tập (Khởi động, Khám phá, Thực hành, Tổng kết)
+5. Câu hỏi gợi mở tư duy cho học sinh.
+Hãy viết bằng tiếng Việt, định dạng rõ ràng, chuyên nghiệp.`;
+    } else if (teacherMaterialType === 'worksheet') {
+      prompt = `Bạn là giáo viên khoa học Cambridge. Hãy thiết kế một PHIẾU BÀI TẬP THỰC HÀNH (Student Worksheet) cho học sinh Stage 6 làm bài thực hành về phân môn "${teacherStrand}".
+Phiếu bài tập gồm:
+1. Tiêu đề & Họ tên học sinh, lớp
+2. Câu hỏi khoa học cần khảo sát
+3. Ô trống để học sinh điền giả thuyết và biến số (độc lập, phụ thuộc, kiểm soát)
+4. Bảng kẻ mẫu để ghi số liệu đo lặp lại
+5. 3 câu hỏi trắc nghiệm hoặc tự luận ngắn để kiểm tra độ tin cậy của phép đo và kết luận.
+Hãy viết bằng tiếng Việt, rõ ràng và trực quan để in ra làm bài tập.`;
+    } else if (teacherMaterialType === 'experiment') {
+      prompt = `Hãy đề xuất 3 ý tưởng thí nghiệm thực hành thực tế sáng tạo, thú vị dành cho học sinh Cambridge Stage 6 thuộc phân môn "${teacherStrand}" mà giáo viên có thể dễ dàng tổ chức trong phòng thí nghiệm trường tiểu học với nguyên vật liệu dễ tìm. Mỗi thí nghiệm mô tả ngắn gọn mục đích và cách tiến hành. Viết bằng tiếng Việt.`;
+    }
+    if (uploadedDocumentText) {
+      prompt += `\n\nLƯU Ý: Hãy tham khảo thêm TÀI LIỆU CHUYÊN MÔN sau đây để soạn tài liệu chính xác nhất, bám sát định hướng và thuật ngữ lớp học:\n---\n${uploadedDocumentText.substring(0, 15000)}\n---`;
+    }
+
+    try {
+      const response = await callGeminiWithFallback(prompt, apiKey, selectedModel);
+      setTeacherOutput(response.text);
+    } catch (err: any) {
+      console.error('Gemini teacher generator failed:', err);
+      const errMsg = err.message || err.toString();
+      setApiError(errMsg);
+      setTeacherOutput(`Không thể tạo giáo án do lỗi kết nối AI: ${errMsg}. Vui lòng kiểm tra lại API Key hoặc đổi model.`);
+    } finally {
+      setTeacherLoading(false);
+    }
+  };
+
+  // Copy teacher material helper
+  const handleCopyTeacherMaterial = () => {
+    navigator.clipboard.writeText(teacherOutput);
+    setCopiedStatus(true);
+    setTimeout(() => setCopiedStatus(false), 2000);
   };
 
   // Step names with titles and completed status
@@ -488,12 +894,27 @@ export default function App() {
           </div>
 
           {/* Quick Stats: Student Indicator & Reset Panel */}
-          <div className="flex items-center gap-4">
-            {/* Student metadata badge as received in context */}
-            <div className="hidden md:flex flex-col items-end text-xs font-sans">
-              <span className="text-slate-400 font-mono text-[10px]">Đang thực hành:</span>
-              <span className="font-semibold text-teal-400">ngocmai.vsc26@gmail.com</span>
+          <div className="flex items-center gap-3.5">
+            {/* selected model status tag */}
+            <div className="hidden lg:flex items-center gap-1 bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg text-[10.5px] font-mono text-slate-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse"></span>
+              {selectedModel}
             </div>
+
+            {/* API Key settings button with red alarm text if key is missing */}
+            <button
+              onClick={() => setShowSettingsModal(true)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
+                !apiKey
+                  ? 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border-red-500/30 animate-pulse'
+                  : 'bg-slate-805 hover:bg-slate-800 border-slate-850 text-slate-300 hover:text-white'
+              }`}
+              title="Cấu hình Model AI & API Key Gemini"
+              id="btn-settings-ai"
+            >
+              <Settings size={13} />
+              {!apiKey ? 'Lấy API key để sử dụng app' : 'Cấu hình AI'}
+            </button>
 
             {/* Reset / SGD Load */}
             <div className="flex items-center gap-1.5">
@@ -539,11 +960,19 @@ export default function App() {
               const isActive = activeStep === idx;
               // Check completion
               let isCompleted = false;
-              if (idx === 0) isCompleted = true; // Variable checked and state saved is always persistent
+              let isErrored = false;
+
+              if (idx === 0) isCompleted = true;
               if (idx === 1) isCompleted = journal.isSafetyUnlocked;
               if (idx === 2) isCompleted = journal.dataTable.filter((r) => r.average !== null).length >= 3;
               if (idx === 3) isCompleted = journal.selectedTrend !== null;
-              if (idx === 4) isCompleted = journal.submitted;
+              if (idx === 4) {
+                if (apiError && !journal.submitted) {
+                  isErrored = true;
+                } else {
+                  isCompleted = journal.submitted;
+                }
+              }
 
               const isLocked = idx > 1 && !journal.isSafetyUnlocked;
 
@@ -567,17 +996,21 @@ export default function App() {
                     }`}>
                       Bước {idx + 1}
                     </span>
-                    {isCompleted ? (
+                    {isErrored ? (
+                      <span className="text-red-400 font-bold text-[9px] animate-pulse flex items-center gap-0.5">
+                        <AlertTriangle size={10} /> Lỗi AI
+                      </span>
+                    ) : isCompleted ? (
                       <CheckCircle size={13} className="text-emerald-400" />
                     ) : isLocked ? (
                       <Lock size={12} className="text-slate-500" />
                     ) : null}
                   </div>
-                  <div className="font-sans font-bold text-[11px] sm:text-xs mt-1.5 truncate">
-                    {step.name}
+                  <div className={`font-sans font-bold text-[11px] sm:text-xs mt-1.5 truncate ${isErrored ? 'text-red-400 font-extrabold' : ''}`}>
+                    {isErrored ? 'Đã dừng do lỗi' : step.name}
                   </div>
                   <div className="text-[9px] font-mono opacity-60">
-                    {step.desc}
+                    {isErrored ? 'API Connection Failed' : step.desc}
                   </div>
                   {/* Bottom underline decorative accent */}
                   {isActive && (
@@ -1326,21 +1759,382 @@ export default function App() {
               onSelectTrend={handleSelectTrend}
             />
 
-            {/* Quick SGK Experiment Guideline reference widget */}
-            <div className={`p-5 rounded-2xl border flex flex-col gap-3 transition-all ${
+            {/* AI Science Assistant Panel */}
+            <div className={`p-5 rounded-2xl border flex flex-col gap-4 transition-all shadow-xl ${
               isDarkMode ? 'bg-slate-900/40 border-slate-800/60' : 'bg-white border-slate-200'
             }`}>
-              <h4 className="font-sans font-bold text-xs text-teal-400 flex items-center gap-1.5">
-                <BookOpen size={14} />
-                HƯỚNG DẪN THỰC HÀNH SÁCH GIÁO KHOA CAMBRIDGE 5.3
-              </h4>
-              <p className="text-xs text-slate-400 leading-relaxed font-sans">
-                Thí nghiệm khảo sát <strong>"Sự nổi và sự chìm của vật"</strong> chứng minh mối tương quan thuận giữa diện tích đáy con thuyền nhôm mỏng với sức mang tải đồng xu trước khi chìm.
-              </p>
-              <div className="flex justify-between text-[10.5px] font-sans text-slate-300 border-t border-slate-800/40 pt-2 gap-4">
-                <span>✓ Lực đẩy nổi (Upthrust) hướng thẳng đứng lên trên</span>
-                <span>✓ Trọng lượng (Weight) kéo vật hướng thẳng đứng xuống</span>
+              <div className="flex items-center justify-between border-b border-slate-800/60 pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="p-1.5 bg-gradient-to-tr from-teal-500 to-emerald-400 rounded-lg">
+                    <Sparkles size={14} className="text-slate-950" />
+                  </div>
+                  <h4 className="font-sans font-bold text-xs text-teal-400">
+                    Trợ lý Khoa học AI
+                  </h4>
+                </div>
+                {/* Tabs */}
+                <div className="flex gap-1 bg-slate-950/60 p-0.5 rounded-lg border border-slate-800/60">
+                  {(['student', 'teacher', 'glossary'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      onClick={() => setActiveAITab(tab)}
+                      className={`px-2 py-1 rounded text-[9.5px] font-bold capitalize transition-all cursor-pointer ${
+                        activeAITab === tab
+                          ? 'bg-teal-500 text-slate-950 shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tab === 'student' ? 'Học sinh' : tab === 'teacher' ? 'Giáo viên' : 'Từ điển'}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {/* Document Upload Reference Widget */}
+              <div className="bg-slate-950/40 rounded-xl p-3 border border-slate-800 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono text-slate-400 block uppercase font-bold tracking-wider">
+                    Tài liệu tham khảo (.docx, .pdf, .txt)
+                  </span>
+                  {uploadedDocumentText && (
+                    <span className="text-[9px] bg-emerald-500/10 text-emerald-450 border border-emerald-500/20 px-1.5 py-0.5 rounded font-bold uppercase font-mono">
+                      Đã nạp
+                    </span>
+                  )}
+                </div>
+
+                {!refFileName ? (
+                  <div className="relative border border-dashed border-slate-800 rounded-lg p-3 hover:border-teal-500/40 transition-all text-center flex flex-col items-center justify-center gap-1.5 cursor-pointer bg-slate-950/20 group">
+                    <input
+                      type="file"
+                      accept=".docx,.pdf,.txt"
+                      onChange={handleFileUpload}
+                      disabled={isFileParsing}
+                      className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                    />
+                    {isFileParsing ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-400 italic">
+                        <Loader2 size={12} className="animate-spin text-teal-400" />
+                        Đang phân tích tài liệu...
+                      </div>
+                    ) : (
+                      <>
+                        <Layers size={16} className="text-slate-500 group-hover:text-teal-400 transition-colors" />
+                        <span className="text-xs text-slate-400 group-hover:text-slate-300 transition-colors font-sans">
+                          Kéo thả hoặc nhấp để tải lên tài liệu tham khảo
+                        </span>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-lg p-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileCheck size={16} className="text-emerald-450 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs text-slate-200 font-bold font-sans truncate" title={refFileName}>
+                          {refFileName}
+                        </p>
+                        <p className="text-[9px] text-slate-500 font-mono">
+                          Dung lượng: {refFileSize}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleRemoveFile}
+                      className="text-slate-400 hover:text-red-400 transition-colors p-1 hover:bg-slate-850 rounded"
+                      title="Gỡ bỏ tài liệu"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )}
+
+                {fileError && (
+                  <p className="text-[10px] text-red-400 leading-normal font-sans italic">
+                    ⚠️ {fileError}
+                  </p>
+                )}
+              </div>
+
+              {/* Tab Content */}
+              <AnimatePresence mode="wait">
+                {activeAITab === 'student' && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -5 }}
+                    key="tab-student"
+                    className="flex flex-col gap-3 min-h-[380px] justify-between"
+                  >
+                    {/* Chat Log */}
+                    <div className="flex-1 overflow-y-auto bg-slate-950/50 rounded-xl p-3 border border-slate-850 flex flex-col gap-2 max-h-[220px] min-h-[160px]">
+                      {studentChatHistory.map((chat, index) => {
+                        const isUser = chat.role === 'user';
+                        const isError = chat.role === 'error';
+                        return (
+                          <div
+                            key={index}
+                            className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                          >
+                            <div className={`max-w-[85%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
+                              isUser
+                                ? 'bg-teal-600 text-white'
+                                : isError
+                                ? 'bg-red-500/10 text-red-400 border border-red-500/20'
+                                : 'bg-slate-800 text-slate-200'
+                            }`}>
+                              {chat.text}
+                            </div>
+                            {!isUser && chat.model && (
+                              <span className="text-[8px] font-mono text-slate-500 mt-0.5 ml-1">
+                                model: {chat.model}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {studentChatLoading && (
+                        <div className="flex items-center gap-2 text-xs text-slate-400 italic">
+                          <Loader2 size={12} className="animate-spin text-teal-400" />
+                          Trợ lý đang suy nghĩ...
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Quick Prompts */}
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        onClick={() => handleQuickPrompt('hypothesis')}
+                        className="bg-slate-800 hover:bg-slate-700/80 text-[10px] px-2 py-1 rounded-md text-slate-300 transition-all border border-slate-750 cursor-pointer"
+                      >
+                        💡 Cách viết giả thuyết
+                      </button>
+                      <button
+                        onClick={() => handleQuickPrompt('control_vars')}
+                        className="bg-slate-800 hover:bg-slate-700/80 text-[10px] px-2 py-1 rounded-md text-slate-300 transition-all border border-slate-750 cursor-pointer"
+                      >
+                        ⚖️ Tại sao cần Fair Test?
+                      </button>
+                      <button
+                        onClick={() => handleQuickPrompt('upthrust')}
+                        className="bg-slate-800 hover:bg-slate-700/80 text-[10px] px-2 py-1 rounded-md text-slate-300 transition-all border border-slate-750 cursor-pointer"
+                      >
+                        🌊 Lực đẩy nổi là gì?
+                      </button>
+                      <button
+                        onClick={() => handleQuickPrompt('anomaly')}
+                        className="bg-slate-800 hover:bg-slate-700/80 text-[10px] px-2 py-1 rounded-md text-slate-300 transition-all border border-slate-750 cursor-pointer"
+                      >
+                        ⚠️ Tìm số liệu bất thường
+                      </button>
+                    </div>
+
+                    {/* Chat Input */}
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder={apiKey ? "Đặt câu hỏi cho Trợ lý khoa học..." : "Hãy cấu hình API key để sử dụng..."}
+                        value={studentChatInput}
+                        onChange={(e) => setStudentChatInput(e.target.value)}
+                        disabled={studentChatLoading || !apiKey}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleStudentChatSend();
+                        }}
+                        className="flex-1 bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs text-white focus:outline-none placeholder-slate-600 disabled:opacity-50"
+                      />
+                      <button
+                        onClick={() => handleStudentChatSend()}
+                        disabled={studentChatLoading || !apiKey || !studentChatInput.trim()}
+                        className="bg-teal-500 hover:bg-teal-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 p-2 rounded-xl transition-all cursor-pointer shadow-md"
+                      >
+                        <Send size={14} />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {activeAITab === 'teacher' && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -5 }}
+                    key="tab-teacher"
+                    className="flex flex-col gap-3 min-h-[380px] justify-between"
+                  >
+                    <div className="flex flex-col gap-2">
+                      <p className="text-[11px] text-slate-400 font-sans leading-normal">
+                        Công cụ hỗ trợ giáo viên soạn nhanh giáo án, phiếu bài tập thực hành hoặc ý tưởng thí nghiệm dựa trên chuẩn Cambridge.
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2 mt-1">
+                        <div>
+                          <label className="text-[10px] text-slate-400 font-mono block mb-1">Phân môn</label>
+                          <select
+                            value={teacherStrand}
+                            onChange={(e) => setTeacherStrand(e.target.value as any)}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
+                          >
+                            <option value="Physics">Physics (Vật lý)</option>
+                            <option value="Chemistry">Chemistry (Hóa học)</option>
+                            <option value="Biology">Biology (Sinh học)</option>
+                            <option value="Earth & Space">Earth & Space (Trái đất & VT)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-slate-400 font-mono block mb-1">Loại tài liệu</label>
+                          <select
+                            value={teacherMaterialType}
+                            onChange={(e) => setTeacherMaterialType(e.target.value as any)}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
+                          >
+                            <option value="lesson_plan">Lesson Plan (Giáo án)</option>
+                            <option value="worksheet">Worksheet (Phiếu BT)</option>
+                            <option value="experiment">Ideas (3 Thí nghiệm)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={handleGenerateTeacherMaterial}
+                        disabled={teacherLoading || !apiKey}
+                        className={`w-full py-2 rounded-xl text-xs font-bold transition-all cursor-pointer mt-2 flex items-center justify-center gap-1.5 ${
+                          apiKey
+                            ? 'bg-teal-500 text-slate-950 hover:bg-teal-400 shadow-lg shadow-teal-500/10'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-800'
+                        }`}
+                      >
+                        {teacherLoading ? (
+                          <>
+                            <Loader2 size={12} className="animate-spin" />
+                            Đang tạo tài liệu...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={12} />
+                            Tạo tài liệu giáo dục AI
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Output log */}
+                    <div className="flex-1 mt-1 bg-slate-950/50 rounded-xl p-3 border border-slate-800 overflow-y-auto max-h-[160px] min-h-[120px] relative">
+                      {teacherOutput ? (
+                        <pre className="whitespace-pre-wrap font-sans text-[11px] text-slate-200 leading-relaxed">
+                          {teacherOutput}
+                        </pre>
+                      ) : (
+                        <div className="text-slate-600 text-xs italic text-center mt-8">
+                          {apiKey ? "Chưa có tài liệu được soạn. Hãy nhấn nút để bắt đầu soạn." : "Hãy cấu hình API key để soạn giáo án."}
+                        </div>
+                      )}
+                    </div>
+
+                    {teacherOutput && (
+                      <button
+                        onClick={handleCopyTeacherMaterial}
+                        className="bg-slate-800 hover:bg-slate-700/80 border border-slate-750 text-slate-200 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-all flex items-center justify-center gap-1.5"
+                      >
+                        {copiedStatus ? (
+                          <>
+                            <Check size={13} className="text-emerald-400" />
+                            Đã sao chép vào Clipboard!
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} />
+                            Sao chép nội dung soạn thảo
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </motion.div>
+                )}
+
+                {activeAITab === 'glossary' && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -5 }}
+                    key="tab-glossary"
+                    className="flex flex-col gap-3 min-h-[380px] justify-between"
+                  >
+                    <div className="flex flex-col gap-2">
+                      <div className="relative">
+                        <Search size={13} className="absolute left-2.5 top-2.5 text-slate-500" />
+                        <input
+                          type="text"
+                          placeholder="Tìm thuật ngữ khoa học..."
+                          value={glossarySearch}
+                          onChange={(e) => setGlossarySearch(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700 focus:border-teal-500 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-none border-b border-slate-800/50">
+                        {['All', 'Biology', 'Chemistry', 'Physics', 'Earth & Space'].map((cat) => (
+                          <button
+                            key={cat}
+                            onClick={() => setGlossaryCategory(cat as any)}
+                            className={`px-2 py-0.5 rounded text-[9.5px] font-semibold whitespace-nowrap cursor-pointer transition-all ${
+                              glossaryCategory === cat
+                                ? 'bg-teal-500/10 text-teal-400 border border-teal-500/30'
+                                : 'text-slate-400 border border-transparent hover:text-slate-200'
+                            }`}
+                          >
+                            {cat === 'All' ? 'Tất cả' : cat}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Scrollable list */}
+                    <div className="flex-1 overflow-y-auto bg-slate-950/40 rounded-xl border border-slate-800 p-2 flex flex-col gap-2 max-h-[260px] min-h-[160px]">
+                      {(() => {
+                        const filtered = GLOSSARY_DATA.filter((item) => {
+                          const matchesSearch =
+                            item.englishTerm.toLowerCase().includes(glossarySearch.toLowerCase()) ||
+                            item.vietnameseTerm.toLowerCase().includes(glossarySearch.toLowerCase()) ||
+                            item.definition.toLowerCase().includes(glossarySearch.toLowerCase());
+                          const matchesCategory =
+                            glossaryCategory === 'All' || item.category === glossaryCategory;
+                          return matchesSearch && matchesCategory;
+                        });
+
+                        if (filtered.length === 0) {
+                          return (
+                            <div className="text-slate-600 text-xs italic text-center mt-12">
+                              Không tìm thấy thuật ngữ nào phù hợp.
+                            </div>
+                          );
+                        }
+
+                        return filtered.map((item, idx) => (
+                          <div
+                            key={idx}
+                            className="p-2 bg-slate-900/50 hover:bg-slate-900 border border-slate-800/60 rounded-lg transition-all text-left"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <h5 className="font-bold text-xs text-slate-100 font-sans">
+                                {item.englishTerm}
+                              </h5>
+                              <span className="text-[8px] bg-slate-800 text-slate-400 px-1 py-0.5 rounded uppercase font-mono">
+                                {item.category}
+                              </span>
+                            </div>
+                            <h6 className="text-[11px] text-teal-400 font-medium font-sans mt-0.5">
+                              {item.vietnameseTerm}
+                            </h6>
+                            <p className="text-[10px] text-slate-400 font-sans mt-1 leading-normal border-t border-slate-800/40 pt-1">
+                              {item.definition}
+                            </p>
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </div>
@@ -1353,6 +2147,228 @@ export default function App() {
           <span className="text-[10px]">Thời gian UTC: 2026-06-21 01:55:09 · ngocmai.vsc26@gmail.com</span>
         </div>
       </footer>
+
+      {/* Settings Modal */}
+      <AnimatePresence>
+        {showSettingsModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            {/* Overlay */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowSettingsModal(false)}
+              className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm shadow-inner"
+            />
+            {/* Modal Box */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 relative shadow-2xl z-10 flex flex-col gap-4 text-left"
+            >
+              <button
+                onClick={() => setShowSettingsModal(false)}
+                className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer transition-all p-1 hover:bg-slate-800 rounded-lg"
+              >
+                <X size={16} />
+              </button>
+
+              <div>
+                <h3 className="font-sans font-bold text-base text-slate-100 flex items-center gap-1.5">
+                  <Settings size={18} className="text-teal-400" />
+                  Cấu hình AI & API Key Gemini
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Cấu hình khóa kết nối API của Google Gemini để trải nghiệm các tính năng trợ lý học tập và chấm bài tự động.
+                </p>
+              </div>
+
+              {/* API Key Input */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-bold text-slate-300">
+                  Gemini API Key
+                </label>
+                <input
+                  type="password"
+                  placeholder="Nhập API Key của bạn (AI Studio)..."
+                  value={tempApiKey}
+                  onChange={(e) => setTempApiKey(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs text-white focus:outline-none placeholder-slate-600"
+                />
+                <span className="text-[10px] text-slate-500 leading-normal">
+                  Chưa có khóa? Hãy truy cập{' '}
+                  <a
+                    href="https://aistudio.google.com/api-keys"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-teal-400 hover:underline inline-flex items-center gap-0.5"
+                  >
+                    Google AI Studio <ChevronRight size={10} />
+                  </a>{' '}
+                  để lấy API key miễn phí. Key của bạn được lưu an toàn tại trình duyệt.
+                </span>
+              </div>
+
+              {/* Model Cards */}
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-bold text-slate-300">
+                  Chọn Model Mặc định
+                </label>
+                <div className="flex flex-col gap-1.5">
+                  {MODELS_LIST.map((model) => {
+                    const isSelected = tempModel === model;
+                    return (
+                      <button
+                        key={model}
+                        onClick={() => setTempModel(model)}
+                        className={`flex items-center justify-between p-3 rounded-xl border text-left cursor-pointer transition-all ${
+                          isSelected
+                            ? 'bg-teal-500/10 border-teal-500 text-teal-200 font-bold'
+                            : 'bg-slate-950/40 border-slate-800 text-slate-400 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-mono">{model}</span>
+                          <span className="text-[9px] text-slate-500">
+                            {model === 'gemini-3-flash-preview'
+                              ? 'Tốc độ nhanh, phản hồi nhanh (Khuyên dùng)'
+                              : model === 'gemini-3-pro-preview'
+                              ? 'Chất lượng cao, chấm bài siêu chuẩn'
+                              : 'Model nhẹ, hiệu năng ổn định'}
+                          </span>
+                        </div>
+                        {isSelected && <Check size={14} className="text-teal-400" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex justify-end gap-2 mt-2 pt-3 border-t border-slate-800">
+                <button
+                  onClick={() => setShowSettingsModal(false)}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-all"
+                >
+                  Hủy bỏ
+                </button>
+                <button
+                  onClick={() => handleSaveSettings(tempApiKey, tempModel)}
+                  className="bg-teal-500 hover:bg-teal-400 text-slate-950 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-lg shadow-teal-500/10"
+                >
+                  Lưu cấu hình
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Mandatory API Key Required Modal on Load */}
+      <AnimatePresence>
+        {showApiKeyRequiredModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            {/* Overlay */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 bg-slate-950/85 backdrop-blur-md"
+            />
+            {/* Modal Box */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 relative shadow-2xl z-10 flex flex-col gap-4 text-left"
+            >
+              <div className="text-center">
+                <div className="w-12 h-12 bg-teal-500/10 text-teal-400 rounded-full flex items-center justify-center mx-auto mb-3 border border-teal-500/20">
+                  <Compass size={24} className="animate-spin-pulse animate-pulse" />
+                </div>
+                <h3 className="font-sans font-bold text-base text-slate-100">
+                  Chào mừng đến với Nhật ký Khoa học Số!
+                </h3>
+                <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
+                  Để bắt đầu bài thực hành và kích hoạt Trợ lý Khoa học AI chấm điểm tự động, em hãy cung cấp API Key của Google Gemini.
+                </p>
+              </div>
+
+              {/* API Key Input */}
+              <div className="flex flex-col gap-1.5 mt-2">
+                <label className="text-xs font-bold text-slate-300">
+                  Nhập Gemini API Key
+                </label>
+                <input
+                  type="password"
+                  placeholder="Nhập AI API Key..."
+                  value={tempApiKey}
+                  onChange={(e) => setTempApiKey(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs text-white focus:outline-none placeholder-slate-600"
+                />
+                <span className="text-[10px] text-slate-500 leading-normal">
+                  Chưa có khóa? Nhấp vào{' '}
+                  <a
+                    href="https://aistudio.google.com/api-keys"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-teal-400 hover:underline inline-flex items-center gap-0.5"
+                  >
+                    Google AI Studio <ChevronRight size={10} />
+                  </a>{' '}
+                  để lấy key miễn phí. Key này được lưu trực tiếp tại trình duyệt của bạn.
+                </span>
+              </div>
+
+              {/* Model Cards */}
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-bold text-slate-300">
+                  Chọn Model AI
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {MODELS_LIST.map((model) => {
+                    const isSelected = tempModel === model;
+                    return (
+                      <button
+                        key={model}
+                        onClick={() => setTempModel(model)}
+                        className={`p-2 rounded-lg border text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-1 ${
+                          isSelected
+                            ? 'bg-teal-500/10 border-teal-500 text-teal-300 font-bold'
+                            : 'bg-slate-950/40 border-slate-800 text-slate-500 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="text-[9px] font-mono truncate w-full">{model.split('-')[1]}</span>
+                        <span className="text-[7.5px] opacity-70">
+                          {model === 'gemini-3-flash-preview' ? 'Mặc định' : model === 'gemini-3-pro-preview' ? 'Cao cấp' : 'Nhẹ'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-col gap-2 mt-2 pt-3 border-t border-slate-800">
+                <button
+                  onClick={() => handleSaveSettings(tempApiKey, tempModel)}
+                  disabled={!tempApiKey.trim()}
+                  className="w-full bg-teal-500 hover:bg-teal-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-lg shadow-teal-500/10 text-center"
+                >
+                  Lưu cấu hình & Bắt đầu
+                </button>
+                <button
+                  onClick={() => setShowApiKeyRequiredModal(false)}
+                  className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-all text-center"
+                >
+                  Bỏ qua & Sử dụng chế độ Offline
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
