@@ -1,0 +1,6 @@
+{
+  "name": "Nhật ký Khoa học Số",
+  "description": "Ứng dụng Nhật ký Khoa học Số (Digital Journal) cho học sinh tiểu học chuẩn Cambridge. Hỗ trợ ghi chép dữ liệu thực hành, tự động vẽ đồ thị, xác định xu hướng và đối chiếu kết luận khoa học.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
